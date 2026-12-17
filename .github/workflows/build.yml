@@ -1,0 +1,93 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-tests:
+    name: Linux (tests + offscreen render)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglew-dev libegl-dev libgl-dev libegl-mesa0 libgl1-mesa-dri
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build -j4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Upload renders
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renders
+          path: build/renders
+
+  windows:
+    name: Windows x64 (.dll)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveformRealizzer-windows-x64
+          path: build/Release/WaveformRealizzer.dll
+
+  macos:
+    name: macOS universal (.bundle)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Ad-hoc sign and zip
+        run: |
+          codesign --force --deep --sign - build/WaveformRealizzer.bundle
+          lipo -info build/WaveformRealizzer.bundle/Contents/MacOS/WaveformRealizzer
+          cd build && ditto -c -k --keepParent WaveformRealizzer.bundle WaveformRealizzer-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WaveformRealizzer-macos-universal
+          path: build/WaveformRealizzer-macos.zip
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-tests, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
+            dist/WaveformRealizzer-windows-x64/WaveformRealizzer.dll \
+            dist/WaveformRealizzer-macos-universal/WaveformRealizzer-macos.zip
