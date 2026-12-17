@@ -106,7 +106,7 @@ void AudioCapture::Push( const float* in, unsigned frames, unsigned channels )
 
 bool AudioCapture::ReadLatest( float* left, float* right, int frames )
 {
-	frames = std::min( frames, (int)kRingFrames );
+	frames = ( std::min )( frames, (int)kRingFrames );
 	std::lock_guard< std::mutex > lock( ringMutex );
 	if( totalFrames == 0 )
 		return false;
