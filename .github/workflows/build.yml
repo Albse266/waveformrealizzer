@@ -12,7 +12,7 @@ jobs:
     name: Linux (tests + offscreen render)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: recursive
       - name: Install dependencies
@@ -27,7 +27,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Upload renders
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: renders
           path: build/renders
@@ -36,13 +36,17 @@ jobs:
     name: Windows x64 (.dll)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: recursive
       - name: Configure
         run: cmake -S . -B build -A x64
       - name: Build
-        run: cmake --build build --config Release
+        shell: pwsh
+        run: |
+          cmake --build build --config Release 2>&1 | Tee-Object -Variable log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($log -match 'LNK4098') { throw "C runtime mismatch (LNK4098)" }
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Verify DLL exports plugMain
@@ -54,26 +58,20 @@ jobs:
           $exports
           if (-not ($exports -match '\splugMain$')) { throw "plugMain is not exported" }
           & $dumpbin.FullName /dependents build\Release\WaveformRealizzer.dll
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: WaveformRealizzer-windows-x64
           path: build/Release/WaveformRealizzer.dll
 
-  # Hosted macOS arm64 runners are often capacity constrained and jobs can sit
-  # unassigned until they are cancelled, so build on both the Intel and the
-  # Apple Silicon image. Either one produces the same universal bundle; the
-  # macos gate below only requires one of them to succeed.
+  # Hosted macOS arm64 runners are capacity constrained (jobs were never picked
+  # up), so build on the Intel image. It still produces a universal
+  # (arm64 + x86_64) bundle, which the verify step checks.
   macos:
-    name: macOS universal (.bundle) on ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    continue-on-error: true
+    name: macOS universal (.bundle)
+    runs-on: macos-15-intel
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15-intel, macos-15]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: recursive
       - name: Configure
@@ -96,42 +94,26 @@ jobs:
           codesign --force --deep --sign - build/WaveformRealizzer.bundle
           codesign --verify --verbose build/WaveformRealizzer.bundle
           cd build && ditto -c -k --keepParent WaveformRealizzer.bundle WaveformRealizzer-macos.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
-          name: WaveformRealizzer-macos-universal-${{ matrix.runner }}
+          name: WaveformRealizzer-macos-universal
           path: build/WaveformRealizzer-macos.zip
-
-  macos-gate:
-    name: macOS build available
-    needs: macos
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: WaveformRealizzer-macos-universal-*
-          path: dist
-      - name: Require at least one macOS bundle
-        run: |
-          ls -R dist || true
-          test -n "$(find dist -name WaveformRealizzer-macos.zip -print -quit)" || { echo "No macOS runner produced a bundle"; exit 1; }
 
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
-    needs: [linux-tests, windows, macos-gate]
+    needs: [linux-tests, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          MAC_ZIP=$(find dist -path '*macos-universal*' -name WaveformRealizzer-macos.zip | head -n 1)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
             dist/WaveformRealizzer-windows-x64/WaveformRealizzer.dll \
-            "$MAC_ZIP"
+            dist/WaveformRealizzer-macos-universal/WaveformRealizzer-macos.zip

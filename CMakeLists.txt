@@ -5,6 +5,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Windows: link the C runtime statically. The SDK's prebuilt glew32s.lib uses the
+# static runtime (mixing runtimes triggers LNK4098), and a static runtime means
+# the plugin does not depend on the VC++ redistributable being installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(APPLE)
     # Resolume on macOS runs natively on both Apple Silicon and Intel.
     if(NOT CMAKE_OSX_ARCHITECTURES)
