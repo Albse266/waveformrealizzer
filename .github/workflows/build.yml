@@ -3,7 +3,7 @@ name: Build
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
+    tags: ["v*", "V*"]
   pull_request:
   workflow_dispatch:
 
@@ -45,14 +45,33 @@ jobs:
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Verify DLL exports plugMain
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          $exports = & $dumpbin.FullName /exports build\Release\WaveformRealizzer.dll
+          $exports
+          if (-not ($exports -match '\splugMain$')) { throw "plugMain is not exported" }
+          & $dumpbin.FullName /dependents build\Release\WaveformRealizzer.dll
       - uses: actions/upload-artifact@v4
         with:
           name: WaveformRealizzer-windows-x64
           path: build/Release/WaveformRealizzer.dll
 
+  # Hosted macOS arm64 runners are often capacity constrained and jobs can sit
+  # unassigned until they are cancelled, so build on both the Intel and the
+  # Apple Silicon image. Either one produces the same universal bundle; the
+  # macos gate below only requires one of them to succeed.
   macos:
-    name: macOS universal (.bundle)
-    runs-on: macos-latest
+    name: macOS universal (.bundle) on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: true
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,20 +82,44 @@ jobs:
         run: cmake --build build -j4
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Verify bundle
+        run: |
+          BIN=build/WaveformRealizzer.bundle/Contents/MacOS/WaveformRealizzer
+          test -f "$BIN"
+          lipo -info "$BIN"
+          lipo "$BIN" -verify_arch arm64 x86_64
+          nm -gU "$BIN" | grep -E ' _plugMain$'
+          plutil -lint build/WaveformRealizzer.bundle/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" build/WaveformRealizzer.bundle/Contents/Info.plist
       - name: Ad-hoc sign and zip
         run: |
           codesign --force --deep --sign - build/WaveformRealizzer.bundle
-          lipo -info build/WaveformRealizzer.bundle/Contents/MacOS/WaveformRealizzer
+          codesign --verify --verbose build/WaveformRealizzer.bundle
           cd build && ditto -c -k --keepParent WaveformRealizzer.bundle WaveformRealizzer-macos.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: WaveformRealizzer-macos-universal
+          name: WaveformRealizzer-macos-universal-${{ matrix.runner }}
           path: build/WaveformRealizzer-macos.zip
+
+  macos-gate:
+    name: macOS build available
+    needs: macos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: WaveformRealizzer-macos-universal-*
+          path: dist
+      - name: Require at least one macOS bundle
+        run: |
+          ls -R dist || true
+          test -n "$(find dist -name WaveformRealizzer-macos.zip -print -quit)" || { echo "No macOS runner produced a bundle"; exit 1; }
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux-tests, windows, macos]
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
+    needs: [linux-tests, windows, macos-gate]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -88,6 +131,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          MAC_ZIP=$(find dist -path '*macos-universal*' -name WaveformRealizzer-macos.zip | head -n 1)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
             dist/WaveformRealizzer-windows-x64/WaveformRealizzer.dll \
-            dist/WaveformRealizzer-macos-universal/WaveformRealizzer-macos.zip
+            "$MAC_ZIP"
